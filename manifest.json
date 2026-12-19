@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.lobbyboya.ai-tokens",
+  "name": "AI Tokens",
+  "version": "1.0.0",
+  "author": "Lobbyboya",
+  "license": "MIT",
+  "description": "Local-only AI token usage dashboard with a 12-month heatmap, streaks, rate limits, and model breakdown across Claude, Codex, Gemini (AGY), and more.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "AI Tokens",
+    "description": "Track AI token usage, streaks, and 12-month activity across all connected AI providers.",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
