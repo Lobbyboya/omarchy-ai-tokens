@@ -11,18 +11,28 @@ A local-only Omarchy shell bar widget that tracks your AI token usage across **C
 - **Multi-Provider Tabs:** Switch between an aggregated **All** overview and individual providers (Claude, Codex, Gemini/AGY, Copilot, Cursor, OpenCode, Ollama, etc.).
 - **Activity Insights & Rate Limits:** Total chats, prompts, active days, cache hit rate, output tokens, and active rate-limit meters when available.
 - **Live Theme & Locale Support:** Automatically adapts to your Omarchy theme and language (`en`, `pt-BR`, with fallback to `en`).
+- **Auto-Unification with Agent Priority:** If [`omarchy-agent-priority`](https://github.com/Lobbyboya/omarchy-agent-priority) (`io.github.lobbyboya.agent-priority`) is also installed and active on your bar, AI Tokens automatically hides its duplicate bar button and embeds its collapsible **Token Heatmap** directly inside the Agent Priority panel (shortcut `h`).
 - **100% Local & Read-Only:** Reads local caches/logs only; makes zero network requests.
+
+## Dependencies
+
+- `python3` (standard library only, no third-party packages)
 
 ## Installation
 
-### Via Omarchy CLI / Plugin Manager
+### Via Omarchy CLI / Plugin Marketplace
 
 ```bash
-git clone https://github.com/Lobbyboya/omarchy-ai-tokens ~/.config/omarchy/plugins/io.github.lobbyboya.ai-tokens
-omarchy bar put io.github.lobbyboya.ai-tokens --section right
+omarchy plugin add https://github.com/Lobbyboya/omarchy-ai-tokens --enable
 ```
 
 Left-click the bar widget to open the dashboard; right-click to refresh immediately.
+
+### Removal
+
+```bash
+omarchy plugin remove io.github.lobbyboya.ai-tokens
+```
 
 ## Custom Providers (`sources.d`)
 

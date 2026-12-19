@@ -37,5 +37,7 @@
   "footer.asOf": "Estatísticas em %1",
   "footer.refresh": "Atualizar",
   "footer.loading": "Atualizando…",
+  "toggle.title": "Mapa de Tokens",
+  "toggle.summary": "%1 hoje · %2 total",
   "empty": "Nenhum dado local de uso de IA encontrado ainda."
 }

@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -7,8 +8,9 @@ import qs.Ui
 BarWidget {
   id: root
   moduleName: "io.github.lobbyboya.ai-tokens"
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  visible: !root.embeddedInAgentPriority
+  implicitWidth: root.embeddedInAgentPriority ? 0 : button.implicitWidth
+  implicitHeight: root.embeddedInAgentPriority ? 0 : button.implicitHeight
 
   property bool popupOpen: false
   property bool loading: false
@@ -17,6 +19,51 @@ BarWidget {
   property double lastRefreshMs: 0
   property string hoveredDate: ""
   property real hoveredTokens: -1
+
+  // Auto-unification: if io.github.lobbyboya.agent-priority is installed and
+  // active on the bar, it embeds TokenHeatmapSection.qml inside its own panel,
+  // so this standalone bar button hides itself to avoid a duplicate bar icon.
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string shellConfigPath: (Quickshell.env("XDG_CONFIG_HOME") || (homeDir + "/.config")) + "/omarchy/shell.json"
+  readonly property string agentPriorityId: "io.github.lobbyboya.agent-priority"
+  readonly property string agentPriorityManifestPath: {
+    var u = String(Qt.resolvedUrl("../" + agentPriorityId + "/manifest.json"))
+    return u.indexOf("file://") === 0 ? u.slice(7) : u
+  }
+  property bool agentPriorityInstalled: false
+  property bool agentPriorityActiveInShell: false
+  readonly property bool embeddedInAgentPriority: agentPriorityInstalled && agentPriorityActiveInShell
+
+  function parseAgentPriorityActive(raw) {
+    if (!raw || raw.length > 512 * 1024) return false
+    try {
+      var cfg = JSON.parse(raw)
+      if (!cfg || typeof cfg !== "object") return false
+      var disabled = Array.isArray(cfg.disabledPlugins) ? cfg.disabledPlugins : []
+      if (disabled.indexOf(root.agentPriorityId) !== -1) return false
+      var layout = cfg.bar && cfg.bar.layout
+      if (!layout || typeof layout !== "object") return false
+      var sections = Object.keys(layout)
+      for (var i = 0; i < sections.length; i++) {
+        var arr = layout[sections[i]]
+        if (!Array.isArray(arr)) continue
+        for (var j = 0; j < arr.length; j++) {
+          if (arr[j] && arr[j].id === root.agentPriorityId) return true
+        }
+      }
+    } catch (e) {
+      return false
+    }
+    return false
+  }
+
+  onEmbeddedInAgentPriorityChanged: {
+    if (embeddedInAgentPriority) {
+      popupOpen = false
+    } else if (!payload) {
+      refresh(true)
+    }
+  }
 
   readonly property var providers: (payload && payload.providers && payload.providers.length > 0) ? payload.providers : []
   readonly property var currentProvider: (providers.length > 0)
@@ -100,7 +147,29 @@ BarWidget {
     }
   }
 
-  Component.onCompleted: refresh(true)
+  Component.onCompleted: {
+    if (!root.embeddedInAgentPriority) refresh(true)
+  }
+
+  FileView {
+    id: agentPriorityManifestFile
+    path: root.agentPriorityManifestPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.agentPriorityInstalled = true
+    onLoadFailed: root.agentPriorityInstalled = false
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: shellConfigFile
+    path: root.shellConfigPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.agentPriorityActiveInShell = root.parseAgentPriorityActive(text())
+    onLoadFailed: root.agentPriorityActiveInShell = false
+    onFileChanged: reload()
+  }
 
   Translations {
     id: strings
@@ -124,7 +193,7 @@ BarWidget {
 
   Timer {
     interval: 300000
-    running: true
+    running: !root.embeddedInAgentPriority
     repeat: true
     onTriggered: root.refresh(true)
   }

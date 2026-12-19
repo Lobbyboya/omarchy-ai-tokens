@@ -37,5 +37,7 @@
   "footer.asOf": "Statistics as of %1",
   "footer.refresh": "Refresh",
   "footer.loading": "Updating…",
+  "toggle.title": "Token Heatmap",
+  "toggle.summary": "%1 today · %2 total",
   "empty": "No local AI usage data found yet."
 }
