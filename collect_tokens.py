@@ -10,9 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import resource
+import signal
 import sqlite3
+import stat
+from fnmatch import fnmatchcase
 import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -76,13 +81,50 @@ def safe_float(val: Any) -> float:
         return 0.0
 
 
+MAX_OUTPUT = 2 * 1024 * 1024
+MAX_LINE = 2 * 1024 * 1024
+MAX_ROWS = 50_000
+
+
+class RefreshBudget:
+    def __init__(self):
+        self.entries = 20_000
+        self.remaining = 256 * 1024 * 1024
+
+    def paths(self, directory, pattern):
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    self.entries -= 1
+                    if self.entries < 0:
+                        raise SystemExit("Directory scan limit exceeded")
+                    if fnmatchcase(entry.name, pattern):
+                        yield Path(entry.path)
+        except OSError:
+            return
+
+    def read(self, fh, limit, *, line=False):
+        read = fh.readline if line else fh.read
+        data = read(min(limit, self.remaining) + 1)
+        self.remaining -= len(data)
+        if self.remaining < 0 or len(data) > limit:
+            raise SystemExit("History input limit exceeded")
+        return data
+
+
+# One collector process per refresh. SystemExit propagates past per-source
+# exception handlers so incomplete totals are never published on overflow.
+budget = RefreshBudget()
+
+
 def read_json(path: Path) -> Any:
     try:
-        if path.stat().st_size > 32 * 1024 * 1024:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
             return None
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            return json.load(fh)
-    except Exception:
+        with path.open("rb") as fh:
+            return json.loads(budget.read(fh, 32 * 1024 * 1024).decode("utf-8", "replace"))
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -97,6 +139,8 @@ def parse_iso_to_local_dt(value: Any) -> datetime | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone()
+    except MemoryError:
+        raise
     except Exception:
         return None
 
@@ -196,7 +240,7 @@ def load_omarchy_scans(buckets: dict[str, ProviderBucket]) -> None:
         return
 
     # 1. Load *-scan-*.json for all discovered providers
-    for path in sorted(CACHE_DIR.glob("*-scan-*.json")):
+    for path in sorted(budget.paths(CACHE_DIR, "*-scan-*.json")):
         fname = path.name
         pid = fname.split("-scan-", 1)[0].strip().lower()
         if not pid:
@@ -243,7 +287,7 @@ def load_omarchy_scans(buckets: dict[str, ProviderBucket]) -> None:
                     )
 
     # 2. Load *-limits-*.json
-    for path in sorted(CACHE_DIR.glob("*-limits-*.json")):
+    for path in sorted(budget.paths(CACHE_DIR, "*-limits-*.json")):
         pid = path.name.split("-limits-", 1)[0].strip().lower()
         if not pid:
             continue
@@ -283,7 +327,7 @@ def enrich_claude_from_index(buckets: dict[str, ProviderBucket]) -> None:
     daily_totals: dict[str, int] = defaultdict(int)
     session_times: dict[str, list[float]] = defaultdict(list)
 
-    for path in sorted(CACHE_DIR.glob("claude-index-*.json")):
+    for path in sorted(budget.paths(CACHE_DIR, "claude-index-*.json")):
         data = read_json(path)
         if not isinstance(data, dict):
             continue
@@ -327,7 +371,7 @@ def enrich_codex(buckets: dict[str, ProviderBucket]) -> None:
     # 1. Full daily history from codex-rollouts cache
     if CACHE_DIR.is_dir():
         daily_totals: dict[str, int] = defaultdict(int)
-        for path in sorted(CACHE_DIR.glob("codex-rollouts-*.json")):
+        for path in sorted(budget.paths(CACHE_DIR, "codex-rollouts-*.json")):
             data = read_json(path)
             if not isinstance(data, dict):
                 continue
@@ -355,25 +399,29 @@ def enrich_codex(buckets: dict[str, ProviderBucket]) -> None:
     db_path = HOME / ".codex" / "state_5.sqlite"
     if db_path.is_file():
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT created_at, updated_at, tokens_used FROM threads WHERE updated_at >= created_at"
-            )
-            count = 0
-            for created_at, updated_at, tokens_used in cur.fetchall():
-                count += 1
-                c = safe_int(created_at)
-                u = safe_int(updated_at)
-                if c > 0 and u >= c:
-                    dur = u - c
-                    if dur < 86400:
-                        b.longest_chat_sec = max(b.longest_chat_sec, dur)
-                    if safe_int(tokens_used) > 0:
-                        dt = datetime.fromtimestamp(u, tz=timezone.utc).astimezone()
-                        b.active_dates.add(dt.date().isoformat())
-            b.total_sessions = max(b.total_sessions, count)
-            conn.close()
+            with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT created_at, updated_at, tokens_used FROM threads WHERE updated_at >= created_at LIMIT ?",
+                    (MAX_ROWS + 1,),
+                )
+                count = 0
+                for created_at, updated_at, tokens_used in cur:
+                    count += 1
+                    if count > MAX_ROWS:
+                        raise SystemExit("Thread limit exceeded")
+                    c = safe_int(created_at)
+                    u = safe_int(updated_at)
+                    if c > 0 and u >= c:
+                        dur = u - c
+                        if dur < 86400:
+                            b.longest_chat_sec = max(b.longest_chat_sec, dur)
+                        if safe_int(tokens_used) > 0:
+                            dt = datetime.fromtimestamp(u, tz=timezone.utc).astimezone()
+                            b.active_dates.add(dt.date().isoformat())
+                b.total_sessions = max(b.total_sessions, count)
+        except MemoryError:
+            raise
         except Exception:
             pass
 
@@ -392,9 +440,14 @@ def enrich_agy(buckets: dict[str, ProviderBucket]) -> None:
     for root in roots:
         if not root.is_dir():
             continue
-        for tpath in root.glob("*/.system_generated/logs/transcript.jsonl"):
+        for folder in budget.paths(root, "*"):
+            tpath = folder / ".system_generated/logs/transcript.jsonl"
+            if not tpath.is_file():
+                continue
             try:
                 rp = str(tpath.resolve())
+            except MemoryError:
+                raise
             except Exception:
                 rp = str(tpath)
             if rp in seen_files:
@@ -404,12 +457,15 @@ def enrich_agy(buckets: dict[str, ProviderBucket]) -> None:
             first_ts: float | None = None
             last_ts: float | None = None
             try:
-                with tpath.open("r", encoding="utf-8", errors="replace") as fh:
-                    for line in fh:
+                with tpath.open("rb") as fh:
+                    while raw := budget.read(fh, MAX_LINE, line=True):
+                        line = raw.decode("utf-8", "replace")
                         if '"PLANNER_RESPONSE"' not in line and '"created_at"' not in line:
                             continue
                         try:
                             row = json.loads(line)
+                        except MemoryError:
+                            raise
                         except Exception:
                             continue
                         dt = parse_iso_to_local_dt(row.get("created_at"))
@@ -426,6 +482,8 @@ def enrich_agy(buckets: dict[str, ProviderBucket]) -> None:
                             tot = inp + out + cr
                             if tot > 0 and dt is not None:
                                 daily_totals[dt.date().isoformat()] += tot
+            except MemoryError:
+                raise
             except Exception:
                 continue
 
@@ -445,13 +503,19 @@ def enrich_agy(buckets: dict[str, ProviderBucket]) -> None:
         if not db_path.is_file():
             continue
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            cur = conn.cursor()
-            cur.execute("SELECT count(*) FROM conversation_summaries WHERE nesting_depth = 0")
-            row = cur.fetchone()
-            if row:
-                b.total_sessions = max(b.total_sessions, safe_int(row[0]))
-            conn.close()
+            with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT count(*) FROM (SELECT 1 FROM conversation_summaries "
+                    "WHERE nesting_depth = 0 LIMIT ?)", (MAX_ROWS + 1,)
+                )
+                row = cur.fetchone()
+                if row and row[0] > MAX_ROWS:
+                    raise SystemExit("Conversation limit exceeded")
+                if row:
+                    b.total_sessions = max(b.total_sessions, safe_int(row[0]))
+        except MemoryError:
+            raise
         except Exception:
             pass
 
@@ -478,11 +542,13 @@ def load_custom_sources(
     for sdir in dirs:
         if not sdir.is_dir():
             continue
-        for path in sorted(sdir.glob("*.json")):
+        for path in sorted(budget.paths(sdir, "*.json")):
             if loaded >= 32:
                 return
             try:
                 rp = str(path.resolve())
+            except MemoryError:
+                raise
             except Exception:
                 rp = str(path)
             if rp in seen:
@@ -744,7 +810,20 @@ def build_payload(buckets: dict[str, ProviderBucket], today_d: date) -> dict[str
     }
 
 
+def write_payload(payload):
+    # ASCII escapes make the encoded byte count identical to the string length.
+    output = json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n"
+    if len(output) > MAX_OUTPUT:
+        raise SystemExit("Collector output limit exceeded")
+    sys.stdout.write(output)
+
+
 def main() -> None:
+    signal.alarm(5)
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = 384 * 1024 * 1024
+    if soft == resource.RLIM_INFINITY or soft > cap:
+        resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
     today_d = datetime.now().astimezone().date()
     buckets: dict[str, ProviderBucket] = {}
 
@@ -755,7 +834,7 @@ def main() -> None:
     load_custom_sources(buckets)
 
     payload = build_payload(buckets, today_d)
-    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    write_payload(payload)
 
 
 if __name__ == "__main__":

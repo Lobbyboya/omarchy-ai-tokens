@@ -176,19 +176,11 @@ BarWidget {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  Process {
+  TokenCollector {
     id: collector
-    running: false
-    command: ["python3", root.scriptPath]
-
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.applyPayload(text)
-    }
-
-    onExited: function(code) {
-      if (code !== 0) root.loading = false
-    }
+    scriptPath: root.scriptPath
+    onResult: raw => root.applyPayload(raw)
+    onExited: root.loading = false
   }
 
   Timer {

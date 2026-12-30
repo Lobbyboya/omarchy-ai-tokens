@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.lobbyboya.ai-tokens",
   "name": "AI Tokens",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Lobbyboya",
   "license": "MIT",
   "description": "Local-only AI token usage dashboard with a 12-month heatmap, streaks, rate limits, and model breakdown across Claude, Codex, Gemini (AGY), and more.",

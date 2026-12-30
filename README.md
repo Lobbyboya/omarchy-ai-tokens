@@ -17,6 +17,20 @@ A local-only Omarchy shell bar widget that tracks your AI token usage across **C
 ## Dependencies
 
 - `python3` (standard library only, no third-party packages)
+- Bash and GNU coreutils (`timeout`, `head`), included in Omarchy
+
+## Refresh limits
+
+Each refresh has a 5-second Python deadline and a 384 MiB address-space
+ceiling. The collector checks at most 20,000 directory entries across scans,
+reads up to 256 MiB of JSON/JSONL in total, and limits transcript lines to
+2 MiB and SQLite results to 50,000 matching rows per query. Individual
+JSON files over 32 MiB are skipped.
+
+Both views keep the previous snapshot if the refresh exceeds its budget.
+On a first failure there is no snapshot to display. The shared launcher
+stops the pipeline after 7 seconds (1 second grace) and passes at most
+2 MiB plus one overflow byte to Quickshell. Both views reject oversized data.
 
 ## Installation
 

@@ -116,19 +116,11 @@ Item {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  Process {
+  TokenCollector {
     id: collector
-    running: false
-    command: ["python3", section.scriptPath]
-
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: section.applyPayload(text)
-    }
-
-    onExited: function(code) {
-      if (code !== 0) section.loading = false
-    }
+    scriptPath: section.scriptPath
+    onResult: raw => section.applyPayload(raw)
+    onExited: section.loading = false
   }
 
   Column {
